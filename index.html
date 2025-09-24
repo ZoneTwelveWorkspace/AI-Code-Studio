@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>Visual Python Code Editor</title>
+        <style>
+            body,
+            html {
+                margin: 0;
+                padding: 0;
+                height: 100%;
+                width: 100%;
+                font-family: sans-serif;
+                overflow: hidden;
+            }
+            #toolbar {
+                position: fixed;
+                top: 5px;
+                left: 5px;
+                z-index: 1000;
+                background: #fff;
+                border: 1px solid #999;
+                border-radius: 4px;
+                padding: 4px;
+                box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.25);
+            }
+            #toolbar button {
+                margin: 2px;
+            }
+            #canvas {
+                position: relative;
+                width: 100%;
+                height: 100%;
+            }
+            .file-container {
+                position: absolute;
+                border: 3px solid #444;
+                border-radius: 6px;
+                background: #fafafa;
+                padding: 4px;
+                min-width: 220px;
+                min-height: 120px;
+                box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.15);
+            }
+            .file-title {
+                font-weight: bold;
+                cursor: move;
+                background: #ddd;
+                padding: 2px 4px;
+                border-radius: 4px;
+            }
+            .function-node {
+                position: absolute;
+                border: 1px solid #666;
+                border-radius: 4px;
+                background: #eef;
+                padding: 4px;
+                min-width: 160px;
+                box-sizing: border-box;
+            }
+            .function-title {
+                font-weight: bold;
+                cursor: move;
+                background: #cce;
+                padding: 2px 4px;
+                margin-bottom: 2px;
+                border-radius: 2px;
+            }
+            .function-code {
+                width: 100%;
+                min-height: 60px;
+                border: 1px solid #ccc;
+                outline: none;
+                font-family: monospace;
+                font-size: 12px;
+                box-sizing: border-box;
+                resize: vertical; /* default vertical resize; enhanced in no-wrap mode */
+            }
+            svg {
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 100%;
+                height: 100%;
+                pointer-events: none;
+            }
+            line.call-link {
+                stroke: #222;
+                stroke-width: 2;
+                marker-end: url(#arrowhead);
+            }
+            line.import-link {
+                stroke: #c00;
+                stroke-width: 2;
+                stroke-dasharray: 6, 4;
+                marker-end: url(#arrowhead-red);
+            }
+            line.ref-link {
+                stroke: #06c;
+                stroke-width: 2;
+                stroke-dasharray: 3, 3;
+                marker-end: url(#arrowhead-blue);
+            }
+        </style>
+    </head>
+    <body>
+        <div id="toolbar">
+            <button id="addFileBtn">➕ File</button>
+            <button id="addFuncBtn">➕ Function</button>
+            <button id="wrapBtn">⤴ Toggle Wrap</button>
+        </div>
+        <div id="canvas"><svg id="connections"></svg></div>
+
+        <script>
+            // ---------- Initial Sample Data ---------
+            const filesData = {
+                "app.py": {
+                    pos: { x: 100, y: 100 },
+                    functions: {
+                        run_analysis: {
+                            pos: { x: 20, y: 40 },
+                            code: `def run_analysis():\n    import helpers\n    raw="123456789012345678901234567890"\n    f=format_data\n    result=f(raw)\n    print(result)`,
+                        },
+                    },
+                },
+                "helpers.py": {
+                    pos: { x: 400, y: 200 },
+                    functions: {
+                        format_data: {
+                            pos: { x: 20, y: 40 },
+                            code: `def format_data(data):\n    return data.strip()`,
+                        },
+                    },
+                },
+            };
+
+            const canvas = document.getElementById("canvas");
+            const connections = document.getElementById("connections");
+            connections.innerHTML = `
+<defs>
+  <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+    <polygon points="0 0,10 3.5,0 7" fill="#222"/>
+  </marker>
+  <marker id="arrowhead-red" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+    <polygon points="0 0,10 3.5,0 7" fill="#c00"/>
+  </marker>
+  <marker id="arrowhead-blue" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+    <polygon points="0 0,10 3.5,0 7" fill="#06c"/>
+  </marker>
+</defs>`;
+
+            const fileEls = {},
+                funcEls = {};
+            let wrapMode = true; // default wrap ON
+
+            // ---------- Creation ----------
+            function createFile(fname, fobj) {
+                const box = document.createElement("div");
+                box.className = "file-container";
+                box.style.left = fobj.pos.x + "px";
+                box.style.top = fobj.pos.y + "px";
+                const title = document.createElement("div");
+                title.className = "file-title";
+                title.textContent = fname;
+                box.appendChild(title);
+                fileEls[fname] = box;
+                canvas.appendChild(box);
+                enableDrag(box, title, fobj.pos, true, null);
+                for (const [fn, fd] of Object.entries(fobj.functions))
+                    createFunction(fname, fn, fd);
+            }
+            function createFunction(fname, fn, fd) {
+                const box = fileEls[fname];
+                const node = document.createElement("div");
+                node.className = "function-node";
+                node.style.left = fd.pos.x + "px";
+                node.style.top = fd.pos.y + "px";
+                const t = document.createElement("div");
+                t.className = "function-title";
+                t.textContent = fn;
+                const code = document.createElement("textarea");
+                code.className = "function-code";
+                code.value = fd.code;
+                applyWrapStyle(code);
+                const ro = new ResizeObserver(() => {
+                    autoResize(fname);
+                    updateLinks();
+                });
+                ro.observe(code);
+                node.append(t, code);
+                box.appendChild(node);
+                funcEls[`${fname}::${fn}`] = node;
+                enableDrag(node, t, fd.pos, false, fname);
+                code.addEventListener("input", () => {
+                    fd.code = code.value;
+                    updateLinks();
+                });
+            }
+            for (const [f, fobj] of Object.entries(filesData))
+                createFile(f, fobj);
+
+            // ---------- Dragging ----------
+            function enableDrag(el, handle, pos, isFile, fname) {
+                let drag = false,
+                    off = {};
+                handle.onmousedown = (e) => {
+                    e.stopPropagation();
+                    drag = true;
+                    off = { x: e.offsetX, y: e.offsetY };
+                    document.onmousemove = (ev) => {
+                        if (!drag) return;
+                        pos.x =
+                            ev.clientX -
+                            canvas.getBoundingClientRect().left -
+                            off.x;
+                        pos.y =
+                            ev.clientY -
+                            canvas.getBoundingClientRect().top -
+                            off.y;
+                        el.style.left = pos.x + "px";
+                        el.style.top = pos.y + "px";
+                        if (!isFile && fname) autoResize(fname);
+                        updateLinks();
+                    };
+                    document.onmouseup = () => {
+                        drag = false;
+                        document.onmousemove = document.onmouseup = null;
+                    };
+                };
+            }
+            function autoResize(fname) {
+                const box = fileEls[fname];
+                let w = 220,
+                    h = 120;
+                box.querySelectorAll(".function-node").forEach((fn) => {
+                    w = Math.max(w, fn.offsetLeft + fn.offsetWidth + 20);
+                    h = Math.max(h, fn.offsetTop + fn.offsetHeight + 20);
+                });
+                box.style.minWidth = w + "px";
+                box.style.minHeight = h + "px";
+            }
+
+            // ---------- Toggle Wrap ----------
+            document.getElementById("wrapBtn").onclick = () => {
+                wrapMode = !wrapMode;
+                document
+                    .querySelectorAll(".function-code")
+                    .forEach(applyWrapStyle);
+            };
+            function applyWrapStyle(textarea) {
+                if (wrapMode) {
+                    textarea.setAttribute("wrap", "soft");
+                    textarea.style.whiteSpace = "pre-wrap";
+                    textarea.style.overflow = "auto";
+                    textarea.style.resize = "vertical";
+                } else {
+                    textarea.setAttribute("wrap", "off");
+                    textarea.style.whiteSpace = "pre";
+                    textarea.style.overflow = "auto";
+                    textarea.style.resize = "both"; // allow horizontal+vertical resize
+                }
+            }
+
+            // ---------- Links ----------
+            function updateLinks() {
+                connections.querySelectorAll("line").forEach((l) => l.remove());
+                const rectC = canvas.getBoundingClientRect();
+                const fnNames = {};
+                for (const [f, fobj] of Object.entries(filesData))
+                    for (const fn of Object.keys(fobj.functions))
+                        fnNames[fn] = [f, fn];
+
+                for (const [f, fobj] of Object.entries(filesData)) {
+                    for (const [fn, fd] of Object.entries(fobj.functions)) {
+                        const text = fd.code;
+                        const from = funcEls[`${f}::${fn}`];
+                        if (!from) continue;
+                        const calls = [
+                            ...text.matchAll(
+                                /([a-zA-Z_]\w*)\s*KATEX_INLINE_OPEN/g,
+                            ),
+                        ].map((m) => m[1]);
+                        const imps = [
+                            ...text.matchAll(/\bimport\s+([a-zA-Z_]\w*)/g),
+                        ]
+                            .map((m) => m[1])
+                            .concat(
+                                [
+                                    ...text.matchAll(
+                                        /\bfrom\s+([a-zA-Z_]\w*)\s+import/g,
+                                    ),
+                                ].map((m) => m[1]),
+                            );
+                        const names = [
+                            ...text.matchAll(/\b([a-zA-Z_]\w*)\b/g),
+                        ].map((m) => m[1]);
+                        const uniq = [...new Set(names)];
+
+                        // calls
+                        calls.forEach((cn) => {
+                            const tgt = fnNames[cn];
+                            if (tgt)
+                                drawArrow(
+                                    "call-link",
+                                    from,
+                                    funcEls[`${tgt[0]}::${tgt[1]}`],
+                                    rectC,
+                                );
+                        });
+                        // imports
+                        imps.forEach((mod) => {
+                            const tgt = mod.endsWith(".py") ? mod : mod + ".py";
+                            if (fileEls[tgt])
+                                drawArrowBox(
+                                    "import-link",
+                                    fileEls[f],
+                                    fileEls[tgt],
+                                    rectC,
+                                );
+                        });
+                        // references
+                        uniq.forEach((name) => {
+                            if (calls.includes(name)) return;
+                            const tgt = fnNames[name];
+                            if (tgt)
+                                drawArrow(
+                                    "ref-link",
+                                    from,
+                                    funcEls[`${tgt[0]}::${tgt[1]}`],
+                                    rectC,
+                                );
+                        });
+                    }
+                }
+            }
+            function drawArrow(cls, fromEl, toEl, rectC) {
+                if (!fromEl || !toEl) return;
+                const r1 = fromEl.getBoundingClientRect(),
+                    r2 = toEl.getBoundingClientRect();
+                const x1 = r1.left + r1.width / 2 - rectC.left,
+                    y1 = r1.top + r1.height / 2 - rectC.top;
+                const x2 = r2.left + r2.width / 2 - rectC.left,
+                    y2 = r2.top + r2.height / 2 - rectC.top;
+                const line = document.createElementNS(
+                    "http://www.w3.org/2000/svg",
+                    "line",
+                );
+                line.setAttribute("x1", x1);
+                line.setAttribute("y1", y1);
+                line.setAttribute("x2", x2);
+                line.setAttribute("y2", y2);
+                line.classList.add(cls);
+                connections.appendChild(line);
+            }
+            function drawArrowBox(cls, fromBox, toBox, rectC) {
+                const r1 = fromBox.getBoundingClientRect(),
+                    r2 = toBox.getBoundingClientRect();
+                const x1 = r1.left + r1.width / 2 - rectC.left,
+                    y1 = r1.top - rectC.top;
+                const x2 = r2.left + r2.width / 2 - rectC.left,
+                    y2 = r2.top + r2.height / 2 - rectC.top;
+                const line = document.createElementNS(
+                    "http://www.w3.org/2000/svg",
+                    "line",
+                );
+                line.setAttribute("x1", x1);
+                line.setAttribute("y1", y1);
+                line.setAttribute("x2", x2);
+                line.setAttribute("y2", y2);
+                line.classList.add(cls);
+                connections.appendChild(line);
+            }
+            updateLinks();
+
+            // ---------- Toolbar Buttons ----------
+            document.getElementById("addFileBtn").onclick = () => {
+                const name = prompt("File name?", "new_file.py");
+                if (!name) return;
+                if (filesData[name]) return alert("exists");
+                filesData[name] = { pos: { x: 200, y: 200 }, functions: {} };
+                createFile(name, filesData[name]);
+                updateLinks();
+            };
+            document.getElementById("addFuncBtn").onclick = () => {
+                const f = prompt("Which file?", Object.keys(filesData)[0]);
+                if (!f || !filesData[f]) return;
+                const fn = prompt("Function name?", "new_func");
+                if (!fn) return;
+                filesData[f].functions[fn] = {
+                    pos: { x: 30, y: 50 },
+                    code: `def ${fn}():\n    pass`,
+                };
+                createFunction(f, fn, filesData[f].functions[fn]);
+                autoResize(f);
+                updateLinks();
+            };
+        </script>
+    </body>
+</html>
